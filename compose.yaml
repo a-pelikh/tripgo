@@ -8,5 +8,7 @@ services:
       - .env
     environment:
       - DATABASE_URL
+      - OTEL_EXPORTER_OTLP_ENDPOINT
+      - PUSH_HTTP_URL
     ports:
       - "8080:8080"
