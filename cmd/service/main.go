@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/a-pelikh/tripgo/internal/config"
@@ -14,41 +15,46 @@ import (
 
 func main() {
 	cfg := config.MustLoad()
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
 
 	app, err := container.New(ctx, cfg)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to initialize service", "error", err)
 		return
 	}
-	log := app.Logger
-	httpServer := app.Server
+	var background sync.WaitGroup
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	for range cfg.PositionWorkers {
+		background.Go(func() { app.PositionWorker.Run(workerCtx) })
+	}
+	scanCtx, stopScanner := context.WithCancel(context.Background())
+	background.Go(func() {
+		app.PositionScanner.Run(scanCtx)
+		app.PositionQueue.Close()
+	})
 
-	serverErr := make(chan error, 1)
 	go func() {
-		serverErr <- httpServer.ListenAndServe()
+		if err := app.Server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			app.Logger.Error("failed while serving http", "error", err)
+		}
+		stop()
 	}()
-	log.InfoContext(ctx, "service started")
+	app.Logger.Info("service started")
+	<-ctx.Done()
 
-	select {
-	case <-ctx.Done():
-	case err := <-serverErr:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Error("failed while serving http", "error", err)
-		}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+	// Закрытие очереди даёт воркерам доработать задачи. Таймаут прерывает зависшие запросы.
+	context.AfterFunc(shutdownCtx, stopWorkers)
+	if err := app.Server.Shutdown(shutdownCtx); err != nil {
+		app.Logger.Error("failed to shutdown http server", "error", err)
+		_ = app.Server.Close()
 	}
-
-	shutdownCtx, shutdownCtxCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer shutdownCtxCancel()
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		log.Error("failed to shutdown http server", "error", err)
-		if closeErr := httpServer.Close(); closeErr != nil {
-			log.Error("failed to close http server", "error", closeErr)
-		}
-	}
+	stopScanner()
+	background.Wait()
 	if err := app.Close(shutdownCtx); err != nil {
-		log.Error("failed to shutdown dependencies", "error", err)
+		app.Logger.Error("failed to shutdown dependencies", "error", err)
 	}
-	log.Info("service stopped")
+	app.Logger.Info("service stopped")
 }
