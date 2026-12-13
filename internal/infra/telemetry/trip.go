@@ -12,9 +12,10 @@ import (
 )
 
 type TripObserver struct {
-	logger    *slog.Logger
-	created   metric.Int64Counter
-	completed metric.Int64Counter
+	logger         *slog.Logger
+	created        metric.Int64Counter
+	completed      metric.Int64Counter
+	positionsSaved metric.Int64Counter
 }
 
 func NewTripObserver(meter metric.Meter, logger *slog.Logger) (*TripObserver, error) {
@@ -27,11 +28,20 @@ func NewTripObserver(meter metric.Meter, logger *slog.Logger) (*TripObserver, er
 		return nil, fmt.Errorf("create trips completed metric: %w", err)
 	}
 
+	positionsSaved, err := meter.Int64Counter("tripgo.positions.saved", metric.WithUnit("{position}"))
+	if err != nil {
+		return nil, fmt.Errorf("create positions saved metric: %w", err)
+	}
 	return &TripObserver{
-		logger:    logger,
-		created:   created,
-		completed: completed,
+		logger:         logger,
+		created:        created,
+		completed:      completed,
+		positionsSaved: positionsSaved,
 	}, nil
+}
+
+func (o *TripObserver) PositionSaved(ctx context.Context) {
+	o.positionsSaved.Add(ctx, 1)
 }
 
 func (o *TripObserver) TripCreated(ctx context.Context, tripEntity *domainTrip.Trip) {
