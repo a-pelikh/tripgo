@@ -6,6 +6,7 @@ import (
 
 	"github.com/caarlos0/env/v11"
 
+	"github.com/a-pelikh/tripgo/internal/infra/kafka"
 	"github.com/a-pelikh/tripgo/internal/infra/postgres"
 	"github.com/a-pelikh/tripgo/internal/infra/telemetry"
 	"github.com/a-pelikh/tripgo/internal/worker/positions"
@@ -15,11 +16,13 @@ type Config struct {
 	LogLevel           string        `env:"LOG_LEVEL,required,notEmpty"`
 	ShutdownTimeout    time.Duration `env:"SHUTDOWN_TIMEOUT,required"`
 	HTTP               HTTPConfig
+	GRPCAddr           string `env:"GRPC_ADDR,required,notEmpty"`
+	Kafka              kafka.Config
 	DB                 postgres.Config
 	Telemetry          telemetry.Config
 	PositionScan       positions.Config
 	PositionWorkers    int           `env:"POSITION_WORKERS" envDefault:"4"`
-	PushHTTPURL        string        `env:"PUSH_HTTP_URL,required,notEmpty"`
+	PushGRPCAddr       string        `env:"PUSH_GRPC_ADDR,required,notEmpty"`
 	PushRequestTimeout time.Duration `env:"PUSH_REQUEST_TIMEOUT" envDefault:"1s"`
 }
 

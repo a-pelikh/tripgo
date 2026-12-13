@@ -7,10 +7,13 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
 
 	"github.com/a-pelikh/tripgo/api"
 	"github.com/a-pelikh/tripgo/internal/config"
+	"github.com/a-pelikh/tripgo/internal/consumer/tripcommands"
 	"github.com/a-pelikh/tripgo/internal/gateway/push"
+	tripGRPC "github.com/a-pelikh/tripgo/internal/grpc/trip"
 	httpTransport "github.com/a-pelikh/tripgo/internal/http"
 	"github.com/a-pelikh/tripgo/internal/http/health"
 	"github.com/a-pelikh/tripgo/internal/http/middleware"
@@ -20,10 +23,14 @@ import (
 	createTripHandler "github.com/a-pelikh/tripgo/internal/http/trip/create"
 	finishTripHandler "github.com/a-pelikh/tripgo/internal/http/trip/finish"
 	getTripHandler "github.com/a-pelikh/tripgo/internal/http/trip/get"
+	"github.com/a-pelikh/tripgo/internal/infra/kafka"
 	"github.com/a-pelikh/tripgo/internal/infra/postgres"
 	"github.com/a-pelikh/tripgo/internal/infra/postgres/transaction"
 	"github.com/a-pelikh/tripgo/internal/infra/telemetry"
+	"github.com/a-pelikh/tripgo/internal/positionhub"
+	"github.com/a-pelikh/tripgo/internal/producer/tripevents"
 	positionRepository "github.com/a-pelikh/tripgo/internal/repository/position"
+	"github.com/a-pelikh/tripgo/internal/repository/processedcommand"
 	tripRepository "github.com/a-pelikh/tripgo/internal/repository/trip"
 	createPosition "github.com/a-pelikh/tripgo/internal/usecase/position/create"
 	listPositions "github.com/a-pelikh/tripgo/internal/usecase/position/list"
@@ -36,6 +43,8 @@ import (
 type Container struct {
 	Logger          *slog.Logger
 	Server          *http.Server
+	GRPCServer      *grpc.Server
+	Hub             *positionhub.Hub
 	PositionScanner *positionWorker.Scanner
 	PositionQueue   *positionWorker.Queue
 	PositionWorker  *positionWorker.Worker
@@ -43,6 +52,8 @@ type Container struct {
 	pool       *pgxpool.Pool
 	telemetry  *telemetry.Telemetry
 	pushClient *push.Client
+	broker     *kafka.Client
+	commands   *tripcommands.Handler
 }
 
 func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
@@ -53,9 +64,17 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	log := telemetrySDK.Logger()
 
 	var pool *pgxpool.Pool
+	var pushClient *push.Client
+	var broker *kafka.Client
 	defer func() {
 		if err == nil {
 			return
+		}
+		if broker != nil {
+			broker.Close(ctx)
+		}
+		if pushClient != nil {
+			pushClient.Close()
 		}
 		if pool != nil {
 			pool.Close()
@@ -90,21 +109,40 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize position scanner: %w", err)
 	}
-	pushClient, err := push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	pushClient, err = push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, log, telemetrySDK.Meter())
 	if err != nil {
 		return nil, fmt.Errorf("initialize push client: %w", err)
 	}
 	worker, err := positionWorker.NewWorker(queue, positions, pushClient, cfg.PushRequestTimeout, log, telemetrySDK.Meter())
 	if err != nil {
-		pushClient.Close()
 		return nil, fmt.Errorf("initialize position worker: %w", err)
 	}
 
+	broker, err = kafka.New(cfg.Kafka, log, telemetrySDK.Meter())
+	if err != nil {
+		return nil, fmt.Errorf("initialize Kafka: %w", err)
+	}
+	events, err := tripevents.New(broker, cfg.Kafka.EventsTopic, log, telemetrySDK.Meter())
+	if err != nil {
+		return nil, fmt.Errorf("initialize trip events: %w", err)
+	}
+	hub := positionhub.New(64)
 	createTripUseCase := createTrip.New(txManager, trips, tripObserver)
 	getTripUseCase := getTrip.New(trips)
-	finishTripUseCase := finishTrip.New(txManager, trips, tripObserver)
-	createPositionUseCase := createPosition.New(txManager, positions, worker, tripObserver)
+	finishTripUseCase := finishTrip.New(txManager, trips, completionObserver{tripObserver, hub, events})
+	createPositionUseCase := positionNotifier{createPosition.New(txManager, positions, worker, tripObserver), hub}
 	listPositionsUseCase := listPositions.New(positions)
+
+	commandUseCase := createTrip.NewCommand(createTripUseCase, processedcommand.New(cfg.DB.QueryTimeout))
+	commands, err := tripcommands.New(commandUseCase, broker, cfg.Kafka.DLQTopic, log, telemetrySDK.Meter())
+	if err != nil {
+		return nil, fmt.Errorf("initialize trip commands: %w", err)
+	}
+	grpcServer, err := tripGRPC.New(log, telemetrySDK.Meter(), createTripUseCase, getTripUseCase,
+		finishTripUseCase, createPositionUseCase, listPositionsUseCase, hub)
+	if err != nil {
+		return nil, fmt.Errorf("initialize gRPC server: %w", err)
+	}
 
 	createHandler := createTripHandler.New(log, createTripUseCase)
 	getHandler := getTripHandler.New(log, getTripUseCase)
@@ -124,6 +162,10 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	handler = middleware.Recover(log, handler)
 
 	return &Container{
+		GRPCServer:      grpcServer,
+		Hub:             hub,
+		broker:          broker,
+		commands:        commands,
 		PositionWorker:  worker,
 		pushClient:      pushClient,
 		PositionScanner: scanner,
@@ -142,9 +184,15 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	}, nil
 }
 
+func (c *Container) Consume(ctx, workCtx context.Context) {
+	c.broker.Run(ctx, workCtx, c.commands)
+}
+
 func (c *Container) Close(ctx context.Context) error {
+	c.Hub.Close()
 	c.pushClient.Close()
 	err := c.telemetry.Shutdown(ctx)
+	c.broker.Close(ctx)
 	c.pool.Close()
 	return err
 }

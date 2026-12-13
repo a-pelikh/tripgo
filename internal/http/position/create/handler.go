@@ -33,7 +33,7 @@ func (h *Handler) CreateTripPosition(w http.ResponseWriter, r *http.Request, tri
 		domainerror.InvalidRequest(w, r, "Request body is invalid")
 		return
 	}
-	if request.RecordedAt.IsZero() || request.RecordedAt.After(time.Now().Add(time.Minute)) {
+	if err := domainTrip.ValidateRecordedAt(request.RecordedAt, time.Now()); err != nil {
 		domainerror.InvalidRequest(w, r, "Recorded time is invalid")
 		return
 	}

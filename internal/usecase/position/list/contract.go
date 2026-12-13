@@ -7,5 +7,5 @@ import (
 )
 
 type positionRepository interface {
-	ListByTripID(ctx context.Context, tripID domainTrip.ID) ([]domainTrip.Position, error)
+	ListFiltered(ctx context.Context, tripID domainTrip.ID, filter domainTrip.PositionFilter) ([]domainTrip.Position, error)
 }

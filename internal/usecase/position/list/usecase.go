@@ -16,7 +16,14 @@ func New(positions positionRepository) *UseCase {
 }
 
 func (uc *UseCase) Execute(ctx context.Context, tripID domainTrip.ID) ([]domainTrip.Position, error) {
-	positions, err := uc.positions.ListByTripID(ctx, tripID)
+	return uc.ExecuteFiltered(ctx, tripID, domainTrip.PositionFilter{})
+}
+
+func (uc *UseCase) ExecuteFiltered(ctx context.Context, tripID domainTrip.ID, filter domainTrip.PositionFilter) ([]domainTrip.Position, error) {
+	if err := filter.Validate(); err != nil {
+		return nil, err
+	}
+	positions, err := uc.positions.ListFiltered(ctx, tripID, filter)
 	if err != nil {
 		return nil, fmt.Errorf("get trip route: %w", err)
 	}

@@ -130,3 +130,39 @@ func TestRecheckBeforePositionPush(t *testing.T) {
 	}
 	check(false)
 }
+
+func TestPositionFiltersAndLastPosition(t *testing.T) {
+	pool, trips := openRepository(t)
+	repo := positionRepository.New(pool, queryTimeout)
+	ctx := t.Context()
+	trip := newTrip(t)
+	cleanupTrip(t, pool, trip.ID())
+	if err := trips.Save(ctx, trip); err != nil {
+		t.Fatal(err)
+	}
+
+	from := trip.StartedAt()
+	to := from.Add(time.Second)
+	newest := to.Add(time.Second)
+	for _, at := range []time.Time{newest, from.Add(-time.Second), to, from} {
+		p := domainTrip.Position{TripID: trip.ID(), RecordedAt: at, Coordinates: trip.StartPoint()}
+		if _, err := repo.Save(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored, err := trips.Fetch(ctx, trip.ID())
+	if err != nil || stored.LastPositionAt() == nil || !stored.LastPositionAt().Equal(newest) {
+		t.Fatalf("last position = %v, err = %v", stored.LastPositionAt(), err)
+	}
+
+	filter := domainTrip.PositionFilter{From: &from, To: &to}
+	route, err := repo.ListFiltered(ctx, trip.ID(), filter)
+	if err != nil || len(route) != 2 || !route[0].RecordedAt.Equal(from) || !route[1].RecordedAt.Equal(to) {
+		t.Fatalf("expected both boundaries, got %+v, err = %v", route, err)
+	}
+	filter.Limit = 1
+	route, err = repo.ListFiltered(ctx, trip.ID(), filter)
+	if err != nil || len(route) != 1 || !route[0].RecordedAt.Equal(from) {
+		t.Fatalf("expected first point only, got %+v, err = %v", route, err)
+	}
+}
