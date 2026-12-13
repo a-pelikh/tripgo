@@ -9,5 +9,8 @@ services:
     environment:
       - DATABASE_URL
       - OTEL_EXPORTER_OTLP_ENDPOINT
+      - PUSH_GRPC_ADDR
+      - BROKER_BROKERS
     ports:
       - "8080:8080"
+      - "9091:9091"

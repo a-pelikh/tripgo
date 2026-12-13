@@ -20,9 +20,10 @@ func toAPI(tripEntity *domainTrip.Trip) api.Trip {
 			Latitude:  tripEntity.EndPoint().Latitude(),
 			Longitude: tripEntity.EndPoint().Longitude(),
 		},
-		Price:      tripEntity.Price(),
-		Status:     api.TripStatus(tripEntity.Status()),
-		StartedAt:  tripEntity.StartedAt(),
-		FinishedAt: tripEntity.FinishedAt(),
+		Price:          tripEntity.Price(),
+		Status:         api.TripStatus(tripEntity.Status()),
+		StartedAt:      tripEntity.StartedAt(),
+		FinishedAt:     tripEntity.FinishedAt(),
+		LastPositionAt: tripEntity.LastPositionAt(),
 	}
 }

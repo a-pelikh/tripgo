@@ -30,6 +30,18 @@ func (uc *UseCase) Execute(
 	endPoint domainTrip.Coordinates,
 	price int64,
 ) (domainTrip.Trip, error) {
+	entity, _, err := uc.create(ctx, userID, driverID, startPoint, endPoint, price, nil)
+	return entity, err
+}
+
+func (uc *UseCase) create(
+	ctx context.Context,
+	userID domainTrip.UserID,
+	driverID domainTrip.DriverID,
+	startPoint, endPoint domainTrip.Coordinates,
+	price int64,
+	reserve func(context.Context, domainTrip.ID) (bool, error),
+) (domainTrip.Trip, bool, error) {
 	tripEntity, err := domainTrip.New(
 		domainTrip.ID(uuid.New()),
 		userID,
@@ -42,21 +54,36 @@ func (uc *UseCase) Execute(
 		nil,
 	)
 	if err != nil {
-		return domainTrip.Trip{}, fmt.Errorf("create trip entity: %w", err)
+		return domainTrip.Trip{}, false, fmt.Errorf("create trip entity: %w", err)
 	}
 
-	if err := uc.txManager.Do(ctx, func(ctx context.Context) error {
-		if err = uc.tripRepo.Save(ctx, tripEntity); err != nil {
+	var duplicate bool
+	err = uc.txManager.Do(ctx, func(ctx context.Context) error {
+		if reserve != nil {
+			inserted, err := reserve(ctx, tripEntity.ID())
+			if err != nil {
+				return fmt.Errorf("reserve command: %w", err)
+			}
+			if !inserted {
+				duplicate = true
+				return nil
+			}
+		}
+		if err := uc.tripRepo.Save(ctx, tripEntity); err != nil {
 			return fmt.Errorf("create trip: %w", err)
 		}
-		if err = uc.tripRepo.SaveHistory(ctx, tripEntity.ID(), nil, domainTrip.StatusActive, tripCreatedReason); err != nil {
+		if err := uc.tripRepo.SaveHistory(ctx, tripEntity.ID(), nil, domainTrip.StatusActive, tripCreatedReason); err != nil {
 			return fmt.Errorf("record initial trip status: %w", err)
 		}
 		return nil
-	}); err != nil {
-		return domainTrip.Trip{}, err
+	})
+	if err != nil {
+		return domainTrip.Trip{}, false, err
+	}
+	if duplicate {
+		return domainTrip.Trip{}, true, nil
 	}
 
 	uc.observer.TripCreated(ctx, &tripEntity)
-	return tripEntity, nil
+	return tripEntity, false, nil
 }

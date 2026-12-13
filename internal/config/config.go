@@ -6,16 +6,24 @@ import (
 
 	"github.com/caarlos0/env/v11"
 
+	"github.com/a-pelikh/tripgo/internal/infra/kafka"
 	"github.com/a-pelikh/tripgo/internal/infra/postgres"
 	"github.com/a-pelikh/tripgo/internal/infra/telemetry"
+	"github.com/a-pelikh/tripgo/internal/worker/positions"
 )
 
 type Config struct {
-	LogLevel        string        `env:"LOG_LEVEL,required,notEmpty"`
-	ShutdownTimeout time.Duration `env:"SHUTDOWN_TIMEOUT,required"`
-	HTTP            HTTPConfig
-	DB              postgres.Config
-	Telemetry       telemetry.Config
+	LogLevel           string        `env:"LOG_LEVEL,required,notEmpty"`
+	ShutdownTimeout    time.Duration `env:"SHUTDOWN_TIMEOUT,required"`
+	HTTP               HTTPConfig
+	GRPCAddr           string `env:"GRPC_ADDR,required,notEmpty"`
+	Kafka              kafka.Config
+	DB                 postgres.Config
+	Telemetry          telemetry.Config
+	PositionScan       positions.Config
+	PositionWorkers    int           `env:"POSITION_WORKERS" envDefault:"4"`
+	PushGRPCAddr       string        `env:"PUSH_GRPC_ADDR,required,notEmpty"`
+	PushRequestTimeout time.Duration `env:"PUSH_REQUEST_TIMEOUT" envDefault:"1s"`
 }
 
 type HTTPConfig struct {
@@ -39,6 +47,12 @@ func Load() (Config, error) {
 }
 
 func (cfg Config) validate() error {
+	if cfg.PositionWorkers <= 0 || cfg.PushRequestTimeout <= 0 {
+		return fmt.Errorf("POSITION_WORKERS and PUSH_REQUEST_TIMEOUT must be positive")
+	}
+	if err := cfg.PositionScan.Validate(); err != nil {
+		return fmt.Errorf("position scanner config: %w", err)
+	}
 	if cfg.ShutdownTimeout <= 0 {
 		return fmt.Errorf("SHUTDOWN_TIMEOUT must be positive")
 	}

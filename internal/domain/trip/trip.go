@@ -19,15 +19,16 @@ const (
 )
 
 type Trip struct {
-	id         ID
-	userID     UserID
-	driverID   DriverID
-	startPoint Coordinates
-	endPoint   Coordinates
-	price      int64
-	status     Status
-	startedAt  time.Time
-	finishedAt *time.Time
+	id             ID
+	userID         UserID
+	driverID       DriverID
+	startPoint     Coordinates
+	endPoint       Coordinates
+	price          int64
+	status         Status
+	startedAt      time.Time
+	finishedAt     *time.Time
+	lastPositionAt *time.Time
 }
 
 func New(
@@ -132,6 +133,15 @@ func (t *Trip) StartedAt() time.Time {
 
 func (t *Trip) FinishedAt() *time.Time {
 	return cloneTime(t.finishedAt)
+}
+
+func (t *Trip) LastPositionAt() *time.Time {
+	return cloneTime(t.lastPositionAt)
+}
+
+func (t Trip) WithLastPositionAt(at *time.Time) Trip {
+	t.lastPositionAt = cloneTime(at)
+	return t
 }
 
 func cloneTime(value *time.Time) *time.Time {
