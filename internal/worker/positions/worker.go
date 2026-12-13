@@ -65,6 +65,14 @@ func (w *Worker) Run(ctx context.Context) {
 	}
 }
 
+// CancelPending отменяет ожидающий запрос после сохранения координаты.
+// Если задачу уже забрал воркер, её актуальность проверит NeedsPosition.
+func (w *Worker) CancelPending(ctx context.Context, tripID domainTrip.ID) {
+	if w.queue.cancelPending(tripID) {
+		w.recordCancellation(ctx)
+	}
+}
+
 func (w *Worker) process(ctx context.Context, task Task) {
 	defer w.queue.Done(task.ID)
 	ctx, cancel := context.WithTimeout(ctx, w.timeout)
@@ -78,6 +86,7 @@ func (w *Worker) process(ctx context.Context, task Task) {
 		return
 	}
 	if !needed {
+		w.recordCancellation(ctx)
 		return
 	}
 
@@ -92,6 +101,10 @@ func (w *Worker) process(ctx context.Context, task Task) {
 		w.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 	}
 	w.duration.Record(ctx, duration.Seconds(), metric.WithAttributes(attribute.String("result", result)))
+}
+
+func (w *Worker) recordCancellation(ctx context.Context) {
+	w.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "cancelled")))
 }
 
 func (w *Worker) recordError(ctx context.Context, task Task, err error) {

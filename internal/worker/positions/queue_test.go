@@ -91,11 +91,42 @@ func TestQueueEvictsByPriorityWhenTimesMatch(t *testing.T) {
 	}
 }
 
+func TestCancelPendingReleasesSlotAndPreservesPriority(t *testing.T) {
+	q := NewQueue(5)
+	at := time.Now()
+	for _, id := range []int{1, 2, 5, 3, 4} {
+		q.enqueue(task(id, at))
+	}
+	retry := task(2, at.Add(time.Minute))
+	if !q.cancelPending(retry.ID) {
+		t.Fatal("pending task was not cancelled")
+	}
+	if q.cancelPending(retry.ID) {
+		t.Fatal("same task was cancelled twice")
+	}
+	if q.Len() != 4 || q.activeWorkers() != 0 {
+		t.Fatalf("queued = %d, active = %d", q.Len(), q.activeWorkers())
+	}
+	if result, evicted := q.enqueue(retry); result != queued || evicted != nil {
+		t.Fatalf("requeue cancelled trip: %s, evicted %+v", result, evicted)
+	}
+	q.Close()
+	for _, want := range []int{1, 3, 4, 5, 2} {
+		got, ok := q.Take(context.Background())
+		if !ok || got.ID != task(want, at).ID {
+			t.Fatalf("take returned %+v, want %d", got, want)
+		}
+	}
+}
+
 func TestInFlightTripIsNotQueuedTwice(t *testing.T) {
 	q := NewQueue(1)
 	item := task(1, time.Now())
 	q.enqueue(item)
 	q.Take(context.Background())
+	if q.cancelPending(item.ID) || q.activeWorkers() != 1 {
+		t.Fatal("in-flight task should stay active until Done")
+	}
 	if result, _ := q.enqueue(item); result != duplicate {
 		t.Fatal(result)
 	}

@@ -11,11 +11,12 @@ import (
 type UseCase struct {
 	txManager txManager
 	positions positionRepository
+	requests  positionRequests
 	observer  observer
 }
 
-func New(txManager txManager, positions positionRepository, observer observer) *UseCase {
-	return &UseCase{txManager: txManager, positions: positions, observer: observer}
+func New(txManager txManager, positions positionRepository, requests positionRequests, observer observer) *UseCase {
+	return &UseCase{txManager: txManager, positions: positions, requests: requests, observer: observer}
 }
 
 func (uc *UseCase) Execute(ctx context.Context, tripID domainTrip.ID, coordinates domainTrip.Coordinates, recordedAt time.Time) (domainTrip.Position, error) {
@@ -28,6 +29,7 @@ func (uc *UseCase) Execute(ctx context.Context, tripID domainTrip.ID, coordinate
 	}); err != nil {
 		return domainTrip.Position{}, fmt.Errorf("save trip position: %w", err)
 	}
+	uc.requests.CancelPending(ctx, tripID)
 	uc.observer.PositionSaved(ctx)
 	return saved, nil
 }

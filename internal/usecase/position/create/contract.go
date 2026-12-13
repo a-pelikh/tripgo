@@ -16,6 +16,10 @@ type positionRepository interface {
 	Save(ctx context.Context, position domainTrip.Position) (domainTrip.Position, error)
 }
 
+type positionRequests interface {
+	CancelPending(ctx context.Context, tripID domainTrip.ID)
+}
+
 type observer interface {
 	PositionSaved(ctx context.Context)
 }

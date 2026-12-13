@@ -57,8 +57,7 @@ func (q *Queue) enqueue(task Task) (result string, evicted *Task) {
 		if compare(task, q.items[newest]) >= 0 {
 			return dropped, nil
 		}
-		removed := heap.Remove(&q.items, newest).(Task)
-		delete(q.activeTrips, removed.ID)
+		removed := q.remove(newest)
 		evicted = &removed
 	}
 	heap.Push(&q.items, task)
@@ -68,6 +67,30 @@ func (q *Queue) enqueue(task Task) (result string, evicted *Task) {
 		q.changed = make(chan struct{})
 	}
 	return queued, evicted
+}
+
+// cancelPending снимает только ожидающую задачу. После Take поездка остаётся
+// в activeTrips до вызова Done, чтобы сканер не добавил её повторно.
+func (q *Queue) cancelPending(id domainTrip.ID) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, ok := q.activeTrips[id]; !ok {
+		return false
+	}
+	for i := range q.items {
+		if q.items[i].ID == id {
+			q.remove(i)
+			return true
+		}
+	}
+	return false
+}
+
+// remove вызывается под q.mu при отмене или вытеснении задачи.
+func (q *Queue) remove(i int) Task {
+	task := heap.Remove(&q.items, i).(Task)
+	delete(q.activeTrips, task.ID)
+	return task
 }
 
 func (q *Queue) Len() int {

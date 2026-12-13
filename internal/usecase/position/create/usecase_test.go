@@ -23,6 +23,7 @@ func TestPositionSavedOnlyAfterCommit(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			tx := NewMocktxManager(ctrl)
 			repo := NewMockpositionRepository(ctrl)
+			requests := NewMockpositionRequests(ctrl)
 			observer := NewMockobserver(ctrl)
 			ctx := context.Background()
 			point := domainTrip.Position{TripID: domainTrip.ID(uuid.New()), RecordedAt: time.Now().UTC()}
@@ -38,9 +39,10 @@ func TestPositionSavedOnlyAfterCommit(t *testing.T) {
 			})
 			repo.EXPECT().Save(txCtx, point).Return(saved, nil)
 			if tc.err == nil {
+				requests.EXPECT().CancelPending(ctx, point.TripID)
 				observer.EXPECT().PositionSaved(ctx)
 			}
-			got, err := create.New(tx, repo, observer).Execute(ctx, point.TripID, point.Coordinates, point.RecordedAt)
+			got, err := create.New(tx, repo, requests, observer).Execute(ctx, point.TripID, point.Coordinates, point.RecordedAt)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("Execute() error = %v, want %v", err, tc.err)
 			}

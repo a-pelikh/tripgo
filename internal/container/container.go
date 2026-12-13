@@ -76,21 +76,6 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		return nil, fmt.Errorf("initialize trip telemetry: %w", err)
 	}
 
-	createTripUseCase := createTrip.New(txManager, trips, tripObserver)
-	getTripUseCase := getTrip.New(trips)
-	finishTripUseCase := finishTrip.New(txManager, trips, tripObserver)
-	createPositionUseCase := createPosition.New(txManager, positions, tripObserver)
-	listPositionsUseCase := listPositions.New(positions)
-
-	createHandler := createTripHandler.New(log, createTripUseCase)
-	getHandler := getTripHandler.New(log, getTripUseCase)
-	finishHandler := finishTripHandler.New(log, finishTripUseCase)
-	healthHandler := health.New()
-	readyHandler := ready.New(trips)
-	createPoint := createPositionHandler.New(log, createPositionUseCase)
-	listPoints := listPositionsHandler.New(log, listPositionsUseCase)
-
-	router := httpTransport.NewRouter(createHandler, getHandler, finishHandler, healthHandler, readyHandler, createPoint, listPoints)
 	spec, err := api.GetSpec()
 	if err != nil {
 		return nil, fmt.Errorf("load OpenAPI spec: %w", err)
@@ -99,13 +84,6 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize HTTP metrics: %w", err)
 	}
-
-	handler := router
-	handler = middleware.Validate(spec, handler)
-	handler = httpMetrics.Wrap(handler)
-	handler = middleware.Logging(log, handler)
-	handler = middleware.Tracing(handler)
-	handler = middleware.Recover(log, handler)
 
 	queue := positionWorker.NewQueue(cfg.PositionScan.QueueSize)
 	scanner, err := positionWorker.NewScanner(cfg.PositionScan, positions, queue, log, telemetrySDK.Meter())
@@ -121,6 +99,30 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		pushClient.Close()
 		return nil, fmt.Errorf("initialize position worker: %w", err)
 	}
+
+	createTripUseCase := createTrip.New(txManager, trips, tripObserver)
+	getTripUseCase := getTrip.New(trips)
+	finishTripUseCase := finishTrip.New(txManager, trips, tripObserver)
+	createPositionUseCase := createPosition.New(txManager, positions, worker, tripObserver)
+	listPositionsUseCase := listPositions.New(positions)
+
+	createHandler := createTripHandler.New(log, createTripUseCase)
+	getHandler := getTripHandler.New(log, getTripUseCase)
+	finishHandler := finishTripHandler.New(log, finishTripUseCase)
+	healthHandler := health.New()
+	readyHandler := ready.New(trips)
+	createPoint := createPositionHandler.New(log, createPositionUseCase)
+	listPoints := listPositionsHandler.New(log, listPositionsUseCase)
+
+	router := httpTransport.NewRouter(createHandler, getHandler, finishHandler, healthHandler, readyHandler, createPoint, listPoints)
+
+	handler := router
+	handler = middleware.Validate(spec, handler)
+	handler = httpMetrics.Wrap(handler)
+	handler = middleware.Logging(log, handler)
+	handler = middleware.Tracing(handler)
+	handler = middleware.Recover(log, handler)
+
 	return &Container{
 		PositionWorker:  worker,
 		pushClient:      pushClient,

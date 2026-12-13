@@ -10,7 +10,6 @@ import (
 
 type scanMetrics struct {
 	checks   metric.Int64Counter
-	requests metric.Int64Counter
 	rowsRead metric.Int64Histogram
 }
 
@@ -20,10 +19,6 @@ func newScanMetrics(meter metric.Meter, queue *Queue) (scanMetrics, error) {
 	m.checks, err = meter.Int64Counter("tripgo.stale_checks")
 	if err != nil {
 		return m, fmt.Errorf("create stale checks counter: %w", err)
-	}
-	m.requests, err = meter.Int64Counter("tripgo.position_requests")
-	if err != nil {
-		return m, fmt.Errorf("create position requests counter: %w", err)
 	}
 	m.rowsRead, err = meter.Int64Histogram("tripgo.stale_checks.rows_read")
 	if err != nil {
@@ -40,9 +35,5 @@ func newScanMetrics(meter metric.Meter, queue *Queue) (scanMetrics, error) {
 }
 
 func (m scanMetrics) record(ctx context.Context, result string) {
-	attrs := metric.WithAttributes(attribute.String("result", result))
-	m.checks.Add(ctx, 1, attrs)
-	if result == dropped {
-		m.requests.Add(ctx, 1, attrs)
-	}
+	m.checks.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 }
