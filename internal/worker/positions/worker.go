@@ -82,7 +82,8 @@ func (w *Worker) process(ctx context.Context, task Task) {
 
 	needed, err := w.trips.NeedsPosition(ctx, task.StaleTrip)
 	if err != nil {
-		w.recordError(ctx, task, err)
+		w.logger.ErrorContext(ctx, "failed to check trip before push", "trip_id", uuid.UUID(task.ID).String(), "error", err)
+		w.recordError(ctx, err)
 		return
 	}
 	if !needed {
@@ -96,7 +97,7 @@ func (w *Worker) process(ctx context.Context, task Task) {
 	result := "success"
 	if err != nil {
 		result = "error"
-		w.recordError(ctx, task, err)
+		w.recordError(ctx, err)
 	} else {
 		w.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 	}
@@ -107,10 +108,9 @@ func (w *Worker) recordCancellation(ctx context.Context) {
 	w.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "cancelled")))
 }
 
-func (w *Worker) recordError(ctx context.Context, task Task, err error) {
+func (w *Worker) recordError(ctx context.Context, err error) {
 	span := trace.SpanFromContext(ctx)
 	span.RecordError(err)
 	span.SetStatus(codes.Error, "request position")
 	w.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "error")))
-	w.logger.ErrorContext(ctx, "failed to request position", "trip_id", uuid.UUID(task.ID).String(), "error", err)
 }

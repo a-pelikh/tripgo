@@ -20,12 +20,12 @@ func TestPushServiceGRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, slog.Default(), noop.Meter{})
+	client, err := push.New(cfg.Push, cfg.Retry, slog.Default(), noop.Meter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), cfg.PushRequestTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), cfg.Push.RequestTimeout)
 	defer cancel()
 	if err := client.RequestPosition(ctx, trip.ID(uuid.New()), trip.DriverID(uuid.New())); err != nil {
 		t.Fatal(err)

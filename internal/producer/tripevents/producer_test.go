@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,30 +21,27 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/mock/gomock"
 
+	"github.com/a-pelikh/tripgo/internal/domain/outbox"
 	domainTrip "github.com/a-pelikh/tripgo/internal/domain/trip"
 	"github.com/a-pelikh/tripgo/internal/producer/tripevents"
 )
 
-const topic = "trip.events.v1"
+const (
+	topic          = "trip.events.v1"
+	publishTimeout = 3 * time.Second
+)
 
-type client struct {
-	calls    int
-	record   *kgo.Record
-	deadline time.Time
-	ctxErr   error
-	err      error
+func expectRecord(broker *Mockclient, err error) *kgo.Record {
+	var record kgo.Record
+	broker.EXPECT().Produce(gomock.Any(), gomock.Any()).Do(func(_ context.Context, r *kgo.Record) {
+		record = *r
+	}).Return(err)
+	return &record
 }
 
-func (c *client) Produce(ctx context.Context, record *kgo.Record) error {
-	c.calls++
-	c.record = record
-	c.deadline, _ = ctx.Deadline()
-	c.ctxErr = ctx.Err()
-	return c.err
-}
-
-func newProducer(t *testing.T, broker *client) (*tripevents.Producer, *bytes.Buffer, *sdkmetric.ManualReader) {
+func newProducer(t *testing.T, broker *Mockclient) (*tripevents.Producer, *bytes.Buffer, *sdkmetric.ManualReader) {
 	t.Helper()
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -54,14 +52,14 @@ func newProducer(t *testing.T, broker *client) (*tripevents.Producer, *bytes.Buf
 	})
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	producer, err := tripevents.New(broker, topic, logger, provider.Meter("test"))
+	producer, err := tripevents.New(broker, topic, publishTimeout, logger, provider.Meter("test"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return producer, &logs, reader
 }
 
-func completedTrip(t *testing.T) *domainTrip.Trip {
+func completedTrip(t *testing.T) domainTrip.Trip {
 	t.Helper()
 	start := time.Date(2026, 8, 24, 15, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
 	end := start.Add(18 * time.Minute)
@@ -70,25 +68,23 @@ func completedTrip(t *testing.T) *domainTrip.Trip {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &trip
+	return trip
 }
 
-func TestTripCompleted(t *testing.T) {
-	broker := &client{}
-	producer, _, reader := newProducer(t, broker)
+func completion(t *testing.T, ctx context.Context, trip domainTrip.Trip) outbox.Event {
+	t.Helper()
+	event, err := tripevents.NewCompletion(ctx, trip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event
+}
+
+func TestNewCompletion(t *testing.T) {
 	trip := completedTrip(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
 	before := time.Now()
-	producer.TripCompleted(ctx, trip)
+	stored := completion(t, t.Context(), trip)
 	after := time.Now()
-	if broker.ctxErr != nil || broker.deadline.Before(before.Add(2*time.Second)) || broker.deadline.After(after.Add(2*time.Second)) {
-		t.Fatalf("publish context err = %v, deadline = %v", broker.ctxErr, broker.deadline)
-	}
-	record := broker.record
-	if broker.calls != 1 || record.Topic != topic || string(record.Key) != uuid.UUID(trip.ID()).String() {
-		t.Fatalf("calls = %d, record = %+v", broker.calls, record)
-	}
 	var event struct {
 		EventID    uuid.UUID `json:"event_id"`
 		EventType  string    `json:"event_type"`
@@ -100,39 +96,97 @@ func TestTripCompleted(t *testing.T) {
 		FinishedAt time.Time `json:"finished_at"`
 		OccurredAt time.Time `json:"occurred_at"`
 	}
-	if err := json.Unmarshal(record.Value, &event); err != nil {
+	if err := json.Unmarshal(stored.Payload, &event); err != nil {
 		t.Fatal(err)
+	}
+	if stored.ID != event.EventID || stored.TripID != trip.ID() || stored.Type != event.EventType {
+		t.Fatalf("outbox metadata does not match the event: %+v", stored)
 	}
 	if event.EventID == uuid.Nil || event.EventType != "trip.completed" ||
 		event.TripID != uuid.UUID(trip.ID()) || event.UserID != uuid.UUID(trip.UserID()) ||
 		event.DriverID != uuid.UUID(trip.DriverID()) || event.Price != trip.Price() {
-		t.Fatalf("unexpected event: %s", record.Value)
+		t.Fatalf("unexpected event: %s", stored.Payload)
 	}
 	if event.StartedAt != trip.StartedAt().UTC() || event.FinishedAt != trip.FinishedAt().UTC() ||
 		event.OccurredAt.Location() != time.UTC || event.OccurredAt.Before(before) || event.OccurredAt.After(after) {
-		t.Errorf("unexpected event times: %s", record.Value)
+		t.Errorf("unexpected event times: %s", stored.Payload)
+	}
+}
+
+func TestNewCompletionRequiresFinishedTrip(t *testing.T) {
+	trip, err := domainTrip.New(domainTrip.ID(uuid.New()), domainTrip.UserID(uuid.New()), domainTrip.DriverID(uuid.New()),
+		domainTrip.Coordinates{}, domainTrip.Coordinates{}, 100, domainTrip.StatusActive, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tripevents.NewCompletion(t.Context(), trip); err == nil {
+		t.Fatal("created a completion event for an active trip")
+	}
+}
+
+func TestPublish(t *testing.T) {
+	broker := NewMockclient(gomock.NewController(t))
+	record := expectRecord(broker, nil)
+	producer, _, reader := newProducer(t, broker)
+	event := completion(t, t.Context(), completedTrip(t))
+	if err := producer.Publish(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if record.Topic != topic || string(record.Key) != uuid.UUID(event.TripID).String() || !bytes.Equal(record.Value, event.Payload) {
+		t.Fatalf("record = %+v", record)
 	}
 	headers := readHeaders(record)
-	if headers["event_id"] != event.EventID.String() || headers["event_type"] != event.EventType || headers["content-type"] != "application/json" {
+	if headers["event_id"] != event.ID.String() || headers["event_type"] != event.Type || headers["content-type"] != "application/json" {
 		t.Errorf("unexpected headers: %v", headers)
 	}
 	assertPublishMetrics(t, reader, "success")
 }
 
-func TestTripCompletedPublishError(t *testing.T) {
-	broker := &client{err: errors.New("broker unavailable")}
+func TestPublishAfterBrokerRecovery(t *testing.T) {
+	broker := NewMockclient(gomock.NewController(t))
+	unavailable := errors.New("broker unavailable")
+	first := expectRecord(broker, unavailable)
 	producer, logs, reader := newProducer(t, broker)
-	trip := completedTrip(t)
-	producer.TripCompleted(t.Context(), trip)
-	if broker.calls != 1 || trip.Status() != domainTrip.StatusCompleted {
-		t.Fatalf("calls = %d, status = %s", broker.calls, trip.Status())
+	event := completion(t, t.Context(), completedTrip(t))
+	if err := producer.Publish(t.Context(), event); !errors.Is(err, unavailable) {
+		t.Fatalf("Publish error = %v, want %v", err, unavailable)
 	}
-	for _, value := range []string{"level=ERROR", broker.err.Error(), uuid.UUID(trip.ID()).String(), readHeaders(broker.record)["event_id"]} {
+	for _, value := range []string{"level=WARN", unavailable.Error(), uuid.UUID(event.TripID).String(), event.ID.String()} {
 		if !strings.Contains(logs.String(), value) {
 			t.Errorf("expected %q in log %q", value, logs.String())
 		}
 	}
 	assertPublishMetrics(t, reader, "error")
+	broker.EXPECT().Produce(gomock.Any(), first).Return(nil)
+	if err := producer.Publish(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishRespectsWorkerContextAndTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broker := NewMockclient(gomock.NewController(t))
+		producer, _, _ := newProducer(t, broker)
+		event := completion(t, t.Context(), completedTrip(t))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := producer.Publish(ctx, event); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled Publish error = %v", err)
+		}
+		broker.EXPECT().Produce(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ *kgo.Record) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}).Times(2)
+		for _, budget := range []time.Duration{time.Second, time.Minute} {
+			ctx, cancel := context.WithTimeout(t.Context(), budget)
+			start := time.Now()
+			err := producer.Publish(ctx, event)
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != min(budget, publishTimeout) {
+				t.Errorf("budget = %v, elapsed = %v, Publish error = %v", budget, time.Since(start), err)
+			}
+		}
+	})
 }
 
 func TestTripCompletedTrace(t *testing.T) {
@@ -149,11 +203,15 @@ func TestTripCompletedTrace(t *testing.T) {
 		}
 	})
 
-	broker := &client{}
+	broker := NewMockclient(gomock.NewController(t))
+	record := expectRecord(broker, nil)
 	producer, _, _ := newProducer(t, broker)
 	ctx, parent := provider.Tracer("test").Start(t.Context(), "finish")
 	defer parent.End()
-	producer.TripCompleted(ctx, completedTrip(t))
+	event := completion(t, ctx, completedTrip(t))
+	if err := producer.Publish(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
 	spans := recorder.Ended()
 	if len(spans) != 1 {
 		t.Fatalf("ended spans = %d, want 1", len(spans))
@@ -166,7 +224,7 @@ func TestTripCompletedTrace(t *testing.T) {
 	if dest, ok := attrs.Value("messaging.destination.name"); !ok || dest.AsString() != topic {
 		t.Errorf("missing topic attribute: %v", attrs)
 	}
-	extracted := propagation.TraceContext{}.Extract(t.Context(), readHeaders(broker.record))
+	extracted := propagation.TraceContext{}.Extract(t.Context(), readHeaders(record))
 	got := trace.SpanContextFromContext(extracted)
 	if got.TraceID() != parent.SpanContext().TraceID() || got.SpanID() != span.SpanContext().SpanID() {
 		t.Errorf("propagated context = %v, want %v", got, span.SpanContext())

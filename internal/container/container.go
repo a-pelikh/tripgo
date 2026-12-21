@@ -29,6 +29,7 @@ import (
 	"github.com/a-pelikh/tripgo/internal/infra/telemetry"
 	"github.com/a-pelikh/tripgo/internal/positionhub"
 	"github.com/a-pelikh/tripgo/internal/producer/tripevents"
+	outboxRepository "github.com/a-pelikh/tripgo/internal/repository/outbox"
 	positionRepository "github.com/a-pelikh/tripgo/internal/repository/position"
 	"github.com/a-pelikh/tripgo/internal/repository/processedcommand"
 	tripRepository "github.com/a-pelikh/tripgo/internal/repository/trip"
@@ -37,6 +38,7 @@ import (
 	createTrip "github.com/a-pelikh/tripgo/internal/usecase/trip/create"
 	finishTrip "github.com/a-pelikh/tripgo/internal/usecase/trip/finish"
 	getTrip "github.com/a-pelikh/tripgo/internal/usecase/trip/get"
+	"github.com/a-pelikh/tripgo/internal/worker/outbox"
 	positionWorker "github.com/a-pelikh/tripgo/internal/worker/positions"
 )
 
@@ -48,6 +50,7 @@ type Container struct {
 	PositionScanner *positionWorker.Scanner
 	PositionQueue   *positionWorker.Queue
 	PositionWorker  *positionWorker.Worker
+	Outbox          *outbox.Publisher
 
 	pool       *pgxpool.Pool
 	telemetry  *telemetry.Telemetry
@@ -109,27 +112,32 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize position scanner: %w", err)
 	}
-	pushClient, err = push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, log, telemetrySDK.Meter())
+	pushClient, err = push.New(cfg.Push, cfg.Retry, log, telemetrySDK.Meter())
 	if err != nil {
 		return nil, fmt.Errorf("initialize push client: %w", err)
 	}
-	worker, err := positionWorker.NewWorker(queue, positions, pushClient, cfg.PushRequestTimeout, log, telemetrySDK.Meter())
+	worker, err := positionWorker.NewWorker(queue, positions, pushClient, cfg.Push.RequestTimeout, log, telemetrySDK.Meter())
 	if err != nil {
 		return nil, fmt.Errorf("initialize position worker: %w", err)
 	}
 
-	broker, err = kafka.New(cfg.Kafka, log, telemetrySDK.Meter())
+	broker, err = kafka.New(cfg.Kafka, cfg.Retry, log, telemetrySDK.Meter())
 	if err != nil {
 		return nil, fmt.Errorf("initialize Kafka: %w", err)
 	}
-	events, err := tripevents.New(broker, cfg.Kafka.EventsTopic, log, telemetrySDK.Meter())
+	events, err := tripevents.New(broker, cfg.Kafka.EventsTopic, cfg.Kafka.RequestTimeout, log, telemetrySDK.Meter())
 	if err != nil {
 		return nil, fmt.Errorf("initialize trip events: %w", err)
+	}
+	pending := outboxRepository.New(pool, cfg.DB.QueryTimeout)
+	publisher, err := outbox.New(cfg.Outbox, cfg.Retry, txManager, pending, events, log, telemetrySDK.Meter())
+	if err != nil {
+		return nil, fmt.Errorf("initialize outbox publisher: %w", err)
 	}
 	hub := positionhub.New(64)
 	createTripUseCase := createTrip.New(txManager, trips, tripObserver)
 	getTripUseCase := getTrip.New(trips)
-	finishTripUseCase := finishTrip.New(txManager, trips, completionObserver{tripObserver, hub, events})
+	finishTripUseCase := finishTrip.New(txManager, trips, completionOutbox{pending}, completionObserver{tripObserver, hub})
 	createPositionUseCase := positionNotifier{createPosition.New(txManager, positions, worker, tripObserver), hub}
 	listPositionsUseCase := listPositions.New(positions)
 
@@ -167,6 +175,7 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		broker:          broker,
 		commands:        commands,
 		PositionWorker:  worker,
+		Outbox:          publisher,
 		pushClient:      pushClient,
 		PositionScanner: scanner,
 		PositionQueue:   queue,

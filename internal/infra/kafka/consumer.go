@@ -3,7 +3,6 @@ package kafka
 import (
 	"context"
 	"sync"
-	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 )
@@ -31,7 +30,7 @@ func (c *Client) Run(ctx, workCtx context.Context, h Handler) {
 		})
 		commits, failed := processBatch(ctx, workCtx, fetches, h)
 		if len(commits) > 0 {
-			commitCtx, cancel := context.WithTimeout(workCtx, 3*time.Second)
+			commitCtx, cancel := context.WithTimeout(workCtx, c.commitTimeout)
 			if err := c.broker.CommitRecords(commitCtx, commits...); err != nil {
 				c.log.ErrorContext(workCtx, "commit command offsets", "error", err)
 			}

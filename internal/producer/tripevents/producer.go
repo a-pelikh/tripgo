@@ -17,10 +17,13 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	domainTrip "github.com/a-pelikh/tripgo/internal/domain/trip"
+	"github.com/a-pelikh/tripgo/internal/domain/outbox"
+	"github.com/a-pelikh/tripgo/internal/domain/trip"
 )
 
 const tripCompletedType = "trip.completed"
+
+//go:generate go run go.uber.org/mock/mockgen@v0.6.0 -source ${GOFILE} -destination mocks_test.go -package ${GOPACKAGE}_test
 
 type client interface {
 	Produce(context.Context, *kgo.Record) error
@@ -29,12 +32,16 @@ type client interface {
 type Producer struct {
 	client    client
 	topic     string
+	timeout   time.Duration
 	logger    *slog.Logger
 	published metric.Int64Counter
 	duration  metric.Float64Histogram
 }
 
-func New(client client, topic string, logger *slog.Logger, meter metric.Meter) (*Producer, error) {
+func New(client client, topic string, timeout time.Duration, logger *slog.Logger, meter metric.Meter) (*Producer, error) {
+	if timeout <= 0 {
+		return nil, errors.New("publish timeout must be positive")
+	}
 	published, err := meter.Int64Counter("tripgo.events.published")
 	if err != nil {
 		return nil, fmt.Errorf("create published events counter: %w", err)
@@ -49,16 +56,21 @@ func New(client client, topic string, logger *slog.Logger, meter metric.Meter) (
 	return &Producer{
 		client:    client,
 		topic:     topic,
+		timeout:   timeout,
 		logger:    logger.With("component", "trip_events", "topic", topic),
 		published: published,
 		duration:  duration,
 	}, nil
 }
 
-// TripCompleted вызывается после коммита. Отмена запроса не должна прервать публикацию.
-func (p *Producer) TripCompleted(ctx context.Context, trip *domainTrip.Trip) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+// Publish продолжает трассу завершения поездки с дедлайном фонового воркера.
+func (p *Producer) Publish(ctx context.Context, event outbox.Event) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
+	ctx = otel.GetTextMapPropagator().Extract(ctx, propagation.MapCarrier(event.TraceContext))
 	destination := attribute.String("messaging.destination.name", p.topic)
 	ctx, span := otel.Tracer("tripgo/tripevents").Start(ctx, "publish",
 		trace.WithSpanKind(trace.SpanKindProducer),
@@ -66,9 +78,8 @@ func (p *Producer) TripCompleted(ctx context.Context, trip *domainTrip.Trip) {
 	)
 	defer span.End()
 
-	eventID := uuid.NewString()
 	start := time.Now()
-	err := p.publish(ctx, trip, eventID)
+	err := p.client.Produce(ctx, p.record(ctx, event))
 	p.duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(destination))
 
 	result := "success"
@@ -76,13 +87,15 @@ func (p *Producer) TripCompleted(ctx context.Context, trip *domainTrip.Trip) {
 		result = "error"
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "publish trip completion")
-		p.logger.ErrorContext(ctx, "failed to publish trip completion",
-			"trip_id", uuid.UUID(trip.ID()).String(), "event_id", eventID, "error", err)
+		p.logger.WarnContext(ctx, "failed to publish trip completion",
+			"trip_id", uuid.UUID(event.TripID).String(), "event_id", event.ID.String(), "error", err)
+		err = fmt.Errorf("publish trip completion: %w", err)
 	}
 	p.published.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("event_type", tripCompletedType),
+		attribute.String("event_type", event.Type),
 		attribute.String("result", result),
 	))
+	return err
 }
 
 type tripCompletedEvent struct {
@@ -97,36 +110,55 @@ type tripCompletedEvent struct {
 	OccurredAt time.Time `json:"occurred_at"`
 }
 
-func (p *Producer) publish(ctx context.Context, trip *domainTrip.Trip, eventID string) error {
-	finished := trip.FinishedAt()
+// NewCompletion формирует событие один раз, до записи в outbox.
+func NewCompletion(ctx context.Context, t trip.Trip) (outbox.Event, error) {
+	finished := t.FinishedAt()
 	if finished == nil {
-		return errors.New("completed trip has no finish time")
+		return outbox.Event{}, errors.New("completed trip has no finish time")
 	}
+	id := uuid.New()
 	event := tripCompletedEvent{
-		EventID:    eventID,
+		EventID:    id.String(),
 		EventType:  tripCompletedType,
-		TripID:     uuid.UUID(trip.ID()).String(),
-		UserID:     uuid.UUID(trip.UserID()).String(),
-		DriverID:   uuid.UUID(trip.DriverID()).String(),
-		Price:      trip.Price(),
-		StartedAt:  trip.StartedAt().UTC(),
+		TripID:     uuid.UUID(t.ID()).String(),
+		UserID:     uuid.UUID(t.UserID()).String(),
+		DriverID:   uuid.UUID(t.DriverID()).String(),
+		Price:      t.Price(),
+		StartedAt:  t.StartedAt().UTC(),
 		FinishedAt: finished.UTC(),
 		OccurredAt: time.Now().UTC(),
 	}
 	body, err := json.Marshal(event)
 	if err != nil {
-		return fmt.Errorf("encode trip completion: %w", err)
-	}
-
-	headers := []kgo.RecordHeader{
-		{Key: "event_type", Value: []byte(event.EventType)},
-		{Key: "event_id", Value: []byte(event.EventID)},
-		{Key: "content-type", Value: []byte("application/json")},
+		return outbox.Event{}, fmt.Errorf("encode trip completion: %w", err)
 	}
 	carrier := propagation.MapCarrier{}
 	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	return outbox.Event{
+		ID:           id,
+		TripID:       t.ID(),
+		Type:         event.EventType,
+		Payload:      body,
+		TraceContext: carrier,
+	}, nil
+}
+
+func (p *Producer) record(ctx context.Context, event outbox.Event) *kgo.Record {
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	headers := make([]kgo.RecordHeader, 0, 3+len(carrier))
+	headers = append(headers,
+		kgo.RecordHeader{Key: "event_type", Value: []byte(event.Type)},
+		kgo.RecordHeader{Key: "event_id", Value: []byte(event.ID.String())},
+		kgo.RecordHeader{Key: "content-type", Value: []byte("application/json")},
+	)
 	for key, value := range carrier {
 		headers = append(headers, kgo.RecordHeader{Key: key, Value: []byte(value)})
 	}
-	return p.client.Produce(ctx, &kgo.Record{Topic: p.topic, Key: []byte(event.TripID), Value: body, Headers: headers})
+	return &kgo.Record{
+		Topic:   p.topic,
+		Key:     []byte(uuid.UUID(event.TripID).String()),
+		Value:   event.Payload,
+		Headers: headers,
+	}
 }

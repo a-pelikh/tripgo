@@ -46,6 +46,7 @@ func main() {
 		app.PositionQueue.Close()
 	})
 	background.Go(func() { app.Consume(ctx, workCtx) })
+	background.Go(func() { app.Outbox.Run(ctx, workCtx) })
 	background.Go(func() {
 		if err := app.Server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			app.Logger.Error("failed while serving HTTP", "error", err)

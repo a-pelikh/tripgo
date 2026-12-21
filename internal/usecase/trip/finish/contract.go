@@ -18,6 +18,10 @@ type txManager interface {
 	Do(ctx context.Context, fn func(ctx context.Context) error) error
 }
 
+type outbox interface {
+	EnqueueCompletion(ctx context.Context, t domainTrip.Trip) error
+}
+
 type observer interface {
 	TripCompleted(ctx context.Context, trip *domainTrip.Trip)
 }

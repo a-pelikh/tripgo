@@ -28,7 +28,7 @@ func TestTripTransportsWithoutBroker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Ошибка публикации после коммита не должна менять результат FinishTrip.
+	// FinishTrip должен записать событие даже без доступа к брокеру.
 	cfg.Kafka.Brokers = []string{"127.0.0.1:1"}
 	app, err := New(t.Context(), cfg)
 	if err != nil {
@@ -180,6 +180,9 @@ func cleanupTransportTrip(t *testing.T, app *Container, id string) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
+		if _, err := app.pool.Exec(ctx, "DELETE FROM outbox_events WHERE aggregate_id = $1", id); err != nil {
+			t.Errorf("clean up test event: %v", err)
+		}
 		if _, err := app.pool.Exec(ctx, "DELETE FROM trips WHERE id = $1", id); err != nil {
 			t.Errorf("clean up trip %s: %v", id, err)
 		}

@@ -13,11 +13,12 @@ const tripCompletedReason = "trip completed"
 type UseCase struct {
 	txManager txManager
 	tripRepo  tripRepository
+	outbox    outbox
 	observer  observer
 }
 
-func New(txManager txManager, tripRepo tripRepository, observer observer) *UseCase {
-	return &UseCase{txManager: txManager, tripRepo: tripRepo, observer: observer}
+func New(txManager txManager, tripRepo tripRepository, outbox outbox, observer observer) *UseCase {
+	return &UseCase{txManager: txManager, tripRepo: tripRepo, outbox: outbox, observer: observer}
 }
 
 func (uc *UseCase) Execute(ctx context.Context, tripID domainTrip.ID) (domainTrip.Trip, error) {
@@ -37,6 +38,9 @@ func (uc *UseCase) Execute(ctx context.Context, tripID domainTrip.ID) (domainTri
 		}
 		if err = uc.tripRepo.SaveHistory(ctx, tripID, &fromStatus, domainTrip.StatusCompleted, tripCompletedReason); err != nil {
 			return fmt.Errorf("record completed trip status: %w", err)
+		}
+		if err = uc.outbox.EnqueueCompletion(ctx, tripEntity); err != nil {
+			return fmt.Errorf("enqueue trip completion: %w", err)
 		}
 		return nil
 	}); err != nil {

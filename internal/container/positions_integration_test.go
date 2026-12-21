@@ -45,6 +45,9 @@ func TestTripPositionsHTTP(t *testing.T) {
 		UserId: uuid.New(), DriverId: uuid.New(), StartPoint: start, EndPoint: end, Price: 100,
 	}, http.StatusCreated, &trip)
 	t.Cleanup(func() {
+		if _, err := app.pool.Exec(ctx, "DELETE FROM outbox_events WHERE aggregate_id = $1", trip.Id); err != nil {
+			t.Errorf("clean up test event: %v", err)
+		}
 		if _, err := app.pool.Exec(ctx, "DELETE FROM trips WHERE id = $1", trip.Id); err != nil {
 			t.Errorf("clean up test trip: %v", err)
 		}

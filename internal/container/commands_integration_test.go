@@ -19,15 +19,11 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/a-pelikh/tripgo/internal/config"
 	"github.com/a-pelikh/tripgo/internal/infra/kafka"
 )
 
 func TestTripCommandsKafka(t *testing.T) {
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg, _ := isolatedOutbox(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	cfg.Kafka.Group += "-test-" + uuid.NewString()
@@ -88,6 +84,9 @@ func TestTripCommandsKafka(t *testing.T) {
 		t.Fatal(err)
 	}
 	requestJSON(t, app.Server.Handler, http.MethodPost, "/api/v1/trips/"+id.String()+"/finish", nil, http.StatusOK, nil)
+	if err := app.Outbox.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
 	checkCompletionEvent(t, ctx, client, cfg.Kafka.EventsTopic, id.String())
 }
 
@@ -191,7 +190,7 @@ func checkCommandDLQ(t *testing.T, ctx context.Context, client *kgo.Client, key,
 	}
 }
 
-func checkCompletionEvent(t *testing.T, ctx context.Context, client *kgo.Client, topic, id string) {
+func checkCompletionEvent(t *testing.T, ctx context.Context, client *kgo.Client, topic, id string) string {
 	t.Helper()
 	for {
 		fetches := client.PollFetches(ctx)
@@ -217,7 +216,7 @@ func checkCompletionEvent(t *testing.T, ctx context.Context, client *kgo.Client,
 				headers["event_type"] != "trip.completed" || headers["traceparent"] == "" {
 				t.Fatalf("unexpected completion event: %s, %v", record.Value, headers)
 			}
-			return
+			return body.ID
 		}
 	}
 }

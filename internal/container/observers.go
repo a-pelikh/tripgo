@@ -8,20 +8,31 @@ import (
 	"github.com/a-pelikh/tripgo/internal/infra/telemetry"
 	"github.com/a-pelikh/tripgo/internal/positionhub"
 	"github.com/a-pelikh/tripgo/internal/producer/tripevents"
+	"github.com/a-pelikh/tripgo/internal/repository/outbox"
 	"github.com/a-pelikh/tripgo/internal/usecase/position/create"
 )
+
+type completionOutbox struct {
+	repo *outbox.Repository
+}
+
+func (o completionOutbox) EnqueueCompletion(ctx context.Context, t trip.Trip) error {
+	event, err := tripevents.NewCompletion(ctx, t)
+	if err != nil {
+		return err
+	}
+	return o.repo.Enqueue(ctx, event)
+}
 
 // TripCompleted вызывается сценарием завершения после успешного коммита.
 type completionObserver struct {
 	metrics *telemetry.TripObserver
 	hub     *positionhub.Hub
-	events  *tripevents.Producer
 }
 
 func (o completionObserver) TripCompleted(ctx context.Context, t *trip.Trip) {
 	o.metrics.TripCompleted(ctx, t)
 	o.hub.Finish(t.ID())
-	o.events.TripCompleted(ctx, t)
 }
 
 type positionNotifier struct {

@@ -59,7 +59,10 @@ func testClient(t *testing.T, timeout time.Duration, server *pushServer) (*Clien
 	})
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	client, err := newClient("passthrough:///push", timeout, logger, provider.Meter("test"),
+	cfg, policy := testConfig()
+	cfg.RequestTimeout = timeout
+	policy.MaxAttempts = 1
+	client, err := newClient(cfg, policy, logger, provider.Meter("test"),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return listener.DialContext(ctx)
 		}),
@@ -111,22 +114,10 @@ func TestRequestPosition(t *testing.T) {
 func TestRequestPositionErrors(t *testing.T) {
 	for _, code := range []codes.Code{codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded} {
 		t.Run(code.String(), func(t *testing.T) {
-			timeout := time.Second
-			if code == codes.DeadlineExceeded {
-				timeout = 100 * time.Millisecond
-			}
-			server := &pushServer{send: func(ctx context.Context, _ *pushv1.SendPushRequest) error {
-				if code == codes.DeadlineExceeded {
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case <-time.After(time.Second):
-						return nil
-					}
-				}
+			server := &pushServer{send: func(context.Context, *pushv1.SendPushRequest) error {
 				return status.Error(code, "push failed")
 			}}
-			client, logs, reader := testClient(t, timeout, server)
+			client, logs, reader := testClient(t, time.Second, server)
 			err := client.RequestPosition(t.Context(), domainTrip.ID(uuid.New()), domainTrip.DriverID(uuid.New()))
 			if status.Code(err) != code {
 				t.Fatalf("error = %v, want %v", err, code)
