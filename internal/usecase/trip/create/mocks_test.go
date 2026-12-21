@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	trip "github.com/a-pelikh/tripgo/internal/domain/trip"
+	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -67,6 +68,45 @@ func (m *MocktripRepository) SaveHistory(ctx context.Context, tripID trip.ID, fr
 func (mr *MocktripRepositoryMockRecorder) SaveHistory(ctx, tripID, fromStatus, toStatus, reason any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveHistory", reflect.TypeOf((*MocktripRepository)(nil).SaveHistory), ctx, tripID, fromStatus, toStatus, reason)
+}
+
+// MockcommandRepository is a mock of commandRepository interface.
+type MockcommandRepository struct {
+	ctrl     *gomock.Controller
+	recorder *MockcommandRepositoryMockRecorder
+	isgomock struct{}
+}
+
+// MockcommandRepositoryMockRecorder is the mock recorder for MockcommandRepository.
+type MockcommandRepositoryMockRecorder struct {
+	mock *MockcommandRepository
+}
+
+// NewMockcommandRepository creates a new mock instance.
+func NewMockcommandRepository(ctrl *gomock.Controller) *MockcommandRepository {
+	mock := &MockcommandRepository{ctrl: ctrl}
+	mock.recorder = &MockcommandRepositoryMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockcommandRepository) EXPECT() *MockcommandRepositoryMockRecorder {
+	return m.recorder
+}
+
+// TryInsert mocks base method.
+func (m *MockcommandRepository) TryInsert(ctx context.Context, commandID uuid.UUID, tripID trip.ID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TryInsert", ctx, commandID, tripID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TryInsert indicates an expected call of TryInsert.
+func (mr *MockcommandRepositoryMockRecorder) TryInsert(ctx, commandID, tripID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TryInsert", reflect.TypeOf((*MockcommandRepository)(nil).TryInsert), ctx, commandID, tripID)
 }
 
 // MocktxManager is a mock of txManager interface.
