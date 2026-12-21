@@ -98,7 +98,7 @@ func TestDLQAllowsNextCommandAndRecordsResults(t *testing.T) {
 	if err := handler.Handle(ctx, record("{", 45)); !errors.Is(err, unavailable) {
 		t.Fatalf("DLQ publish failure = %v, want %v", err, unavailable)
 	}
-	assertResults(t, reader, map[string]int64{"success": 1, "duplicate": 1, "dlq": 1, "error": 1})
+	assertResults(t, reader, map[string]int64{"ok": 1, "duplicate": 1, "dlq": 1, "error": 1})
 }
 
 func checkDLQ(t *testing.T, src, sent *kgo.Record) {

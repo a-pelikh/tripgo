@@ -57,7 +57,7 @@ func (h *Handler) Handle(ctx context.Context, record *kgo.Record) error {
 	if err != nil {
 		return h.deadLetter(ctx, record, failureReason(err), err)
 	}
-	result := "success"
+	result := "ok"
 	if duplicate {
 		result = "duplicate"
 	}

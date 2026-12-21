@@ -116,7 +116,7 @@ func TestTripCompleted(t *testing.T) {
 	if headers["event_id"] != event.EventID.String() || headers["event_type"] != event.EventType || headers["content-type"] != "application/json" {
 		t.Errorf("unexpected headers: %v", headers)
 	}
-	assertPublished(t, reader, "success")
+	assertPublishMetrics(t, reader, "success")
 }
 
 func TestTripCompletedPublishError(t *testing.T) {
@@ -132,7 +132,7 @@ func TestTripCompletedPublishError(t *testing.T) {
 			t.Errorf("expected %q in log %q", value, logs.String())
 		}
 	}
-	assertPublished(t, reader, "error")
+	assertPublishMetrics(t, reader, "error")
 }
 
 func TestTripCompletedTrace(t *testing.T) {
@@ -181,23 +181,35 @@ func readHeaders(record *kgo.Record) propagation.MapCarrier {
 	return headers
 }
 
-func assertPublished(t *testing.T, reader *sdkmetric.ManualReader, result string) {
+func assertPublishMetrics(t *testing.T, reader *sdkmetric.ManualReader, result string) {
 	t.Helper()
 	var data metricdata.ResourceMetrics
 	if err := reader.Collect(t.Context(), &data); err != nil {
 		t.Fatal(err)
 	}
+	metrics := make(map[string]metricdata.Metrics)
 	for _, scope := range data.ScopeMetrics {
 		for _, m := range scope.Metrics {
-			if m.Name != "tripgo.events.published" {
-				continue
-			}
-			for _, point := range m.Data.(metricdata.Sum[int64]).DataPoints {
-				if value, ok := point.Attributes.Value("result"); ok && value.AsString() == result && point.Value == 1 {
-					return
-				}
-			}
+			metrics[m.Name] = m
 		}
 	}
-	t.Errorf("missing tripgo.events.published{result=%s} = 1 in %v", result, data)
+	labels := attribute.NewSet(attribute.String("result", result), attribute.String("event_type", "trip.completed"))
+	published, ok := metrics["tripgo.events.published"].Data.(metricdata.Sum[int64])
+	if !ok || len(published.DataPoints) != 1 {
+		t.Fatalf("want one published event counter, got %v", published)
+	}
+	if count := published.DataPoints[0]; count.Value != 1 || !count.Attributes.Equals(&labels) {
+		t.Errorf("want one published event with %v, got %v", labels, published)
+	}
+
+	destination := attribute.NewSet(attribute.String("messaging.destination.name", topic))
+	duration := metrics["messaging.publish.duration"]
+	histogram, ok := duration.Data.(metricdata.Histogram[float64])
+	if !ok || duration.Unit != "s" || len(histogram.DataPoints) != 1 {
+		t.Fatalf("want publish duration histogram in seconds, got %v", duration)
+	}
+	point := histogram.DataPoints[0]
+	if point.Count != 1 || point.Sum <= 0 || !point.Attributes.Equals(&destination) {
+		t.Errorf("want one publish duration with %v, got %v", destination, point)
+	}
 }

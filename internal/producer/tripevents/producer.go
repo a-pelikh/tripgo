@@ -20,6 +20,8 @@ import (
 	domainTrip "github.com/a-pelikh/tripgo/internal/domain/trip"
 )
 
+const tripCompletedType = "trip.completed"
+
 type client interface {
 	Produce(context.Context, *kgo.Record) error
 }
@@ -29,6 +31,7 @@ type Producer struct {
 	topic     string
 	logger    *slog.Logger
 	published metric.Int64Counter
+	duration  metric.Float64Histogram
 }
 
 func New(client client, topic string, logger *slog.Logger, meter metric.Meter) (*Producer, error) {
@@ -36,11 +39,19 @@ func New(client client, topic string, logger *slog.Logger, meter metric.Meter) (
 	if err != nil {
 		return nil, fmt.Errorf("create published events counter: %w", err)
 	}
+	duration, err := meter.Float64Histogram("messaging.publish.duration",
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create publish duration histogram: %w", err)
+	}
 	return &Producer{
 		client:    client,
 		topic:     topic,
 		logger:    logger.With("component", "trip_events", "topic", topic),
 		published: published,
+		duration:  duration,
 	}, nil
 }
 
@@ -48,22 +59,30 @@ func New(client client, topic string, logger *slog.Logger, meter metric.Meter) (
 func (p *Producer) TripCompleted(ctx context.Context, trip *domainTrip.Trip) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
+	destination := attribute.String("messaging.destination.name", p.topic)
 	ctx, span := otel.Tracer("tripgo/tripevents").Start(ctx, "publish",
 		trace.WithSpanKind(trace.SpanKindProducer),
-		trace.WithAttributes(attribute.String("messaging.destination.name", p.topic)),
+		trace.WithAttributes(destination),
 	)
 	defer span.End()
 
 	eventID := uuid.NewString()
+	start := time.Now()
+	err := p.publish(ctx, trip, eventID)
+	p.duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(destination))
+
 	result := "success"
-	if err := p.publish(ctx, trip, eventID); err != nil {
+	if err != nil {
 		result = "error"
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "publish trip completion")
 		p.logger.ErrorContext(ctx, "failed to publish trip completion",
 			"trip_id", uuid.UUID(trip.ID()).String(), "event_id", eventID, "error", err)
 	}
-	p.published.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+	p.published.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("event_type", tripCompletedType),
+		attribute.String("result", result),
+	))
 }
 
 type tripCompletedEvent struct {
@@ -85,7 +104,7 @@ func (p *Producer) publish(ctx context.Context, trip *domainTrip.Trip, eventID s
 	}
 	event := tripCompletedEvent{
 		EventID:    eventID,
-		EventType:  "trip.completed",
+		EventType:  tripCompletedType,
 		TripID:     uuid.UUID(trip.ID()).String(),
 		UserID:     uuid.UUID(trip.UserID()).String(),
 		DriverID:   uuid.UUID(trip.DriverID()).String(),

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -48,7 +49,10 @@ func testClient(t *testing.T, timeout time.Duration, server *pushServer) (*Clien
 
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
 	t.Cleanup(func() {
+		otel.SetMeterProvider(previous)
 		if err := provider.Shutdown(context.Background()); err != nil {
 			t.Error(err)
 		}
@@ -101,7 +105,7 @@ func TestRequestPosition(t *testing.T) {
 	if first == second {
 		t.Error("reused request ID")
 	}
-	assertPushMetric(t, reader, codes.OK, 2)
+	assertPushMetrics(t, reader, codes.OK, 2)
 }
 
 func TestRequestPositionErrors(t *testing.T) {
@@ -130,28 +134,43 @@ func TestRequestPositionErrors(t *testing.T) {
 			if !strings.Contains(logs.String(), "grpc_code="+code.String()) {
 				t.Errorf("missing %v in logs: %s", code, logs.String())
 			}
-			assertPushMetric(t, reader, code, 1)
+			assertPushMetrics(t, reader, code, 1)
 		})
 	}
 }
 
-func assertPushMetric(t *testing.T, reader *sdkmetric.ManualReader, code codes.Code, want int64) {
+func assertPushMetrics(t *testing.T, reader *sdkmetric.ManualReader, code codes.Code, want uint32) {
 	t.Helper()
 	var data metricdata.ResourceMetrics
 	if err := reader.Collect(t.Context(), &data); err != nil {
 		t.Fatal(err)
 	}
+	metrics := make(map[string]metricdata.Metrics)
 	for _, scope := range data.ScopeMetrics {
 		for _, m := range scope.Metrics {
-			if m.Name != "tripgo.push.requests" {
-				continue
-			}
-			for _, point := range m.Data.(metricdata.Sum[int64]).DataPoints {
-				if value, ok := point.Attributes.Value("grpc_code"); ok && value.AsString() == code.String() && point.Value == want {
-					return
-				}
-			}
+			metrics[m.Name] = m
 		}
 	}
-	t.Errorf("missing tripgo.push.requests{grpc_code=%s} = %d in %v", code, want, data)
+	if _, ok := metrics["rpc.client.call.duration"]; ok {
+		t.Error("unexpected rpc.client.call.duration")
+	}
+	requests, ok := metrics["tripgo.push.requests"].Data.(metricdata.Sum[int64])
+	if !ok || len(requests.DataPoints) != 1 {
+		t.Fatalf("want one push request counter, got %v", requests)
+	}
+	count := requests.DataPoints[0]
+	if value, _ := count.Attributes.Value("grpc_code"); value.AsString() != code.String() || count.Value != int64(want) {
+		t.Errorf("want %d requests with grpc_code=%s, got %v", want, code, count)
+	}
+
+	duration := metrics["rpc.client.duration"]
+	histogram, ok := duration.Data.(metricdata.Histogram[float64])
+	if !ok || duration.Unit != "ms" || len(histogram.DataPoints) != 1 {
+		t.Fatalf("want RPC client duration histogram in milliseconds, got %v", duration)
+	}
+	labels := attribute.NewSet(attribute.String("rpc.method", "SendPush"), attribute.Int("rpc.grpc.status_code", int(code)))
+	point := histogram.DataPoints[0]
+	if point.Count != uint64(want) || point.Sum <= 0 || !point.Attributes.Equals(&labels) {
+		t.Errorf("want %d durations with %v, got %v", want, labels, point)
+	}
 }

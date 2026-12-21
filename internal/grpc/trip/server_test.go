@@ -13,8 +13,10 @@ import (
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc"
@@ -105,7 +107,7 @@ func (c listCase) ExecuteFiltered(_ context.Context, id domainTrip.ID, filter do
 func connect(t *testing.T, f fixture, hub positionHub) *grpc.ClientConn {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server, err := New(logger, noop.NewMeterProvider().Meter("test"), createCase{f}, byIDCase{fixture: f},
+	server, err := New(logger, otel.Meter("test"), createCase{f}, byIDCase{fixture: f},
 		byIDCase{fixture: f, finish: true}, addCase{f}, listCase{f}, hub)
 	if err != nil {
 		t.Fatal(err)
@@ -203,6 +205,65 @@ func TestTripService(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestServerDuration(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	t.Cleanup(func() {
+		otel.SetMeterProvider(previous)
+		_ = provider.Shutdown(context.Background())
+	})
+
+	f := sample(t)
+	client := tripv1.NewTripServiceClient(connect(t, f, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, err := client.GetTrip(ctx, &tripv1.GetTripRequest{TripId: uuid.UUID(f.entity.ID()).String()}); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.WatchTripPositions(ctx, &tripv1.WatchTripPositionsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("stream error = %v, want InvalidArgument", err)
+	}
+
+	var data metricdata.ResourceMetrics
+	if err := reader.Collect(ctx, &data); err != nil {
+		t.Fatal(err)
+	}
+	var duration metricdata.Metrics
+	for _, scope := range data.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			switch m.Name {
+			case "rpc.server.call.duration":
+				t.Error("unexpected rpc.server.call.duration")
+			case "rpc.server.duration":
+				duration = m
+			}
+		}
+	}
+	histogram, ok := duration.Data.(metricdata.Histogram[float64])
+	if !ok || duration.Unit != "ms" {
+		t.Fatalf("want RPC server duration histogram in milliseconds, got %v", duration)
+	}
+	want := map[string]codes.Code{"GetTrip": codes.OK, "WatchTripPositions": codes.InvalidArgument}
+	for _, point := range histogram.DataPoints {
+		method, _ := point.Attributes.Value("rpc.method")
+		code, _ := point.Attributes.Value("rpc.grpc.status_code")
+		expected, ok := want[method.AsString()]
+		if !ok || code != attribute.IntValue(int(expected)) || point.Count != 1 || point.Sum <= 0 {
+			t.Errorf("unexpected server duration: %v", point)
+		}
+		delete(want, method.AsString())
+	}
+	if len(want) != 0 {
+		t.Errorf("missing rpc.server.duration for %v", want)
 	}
 }
 

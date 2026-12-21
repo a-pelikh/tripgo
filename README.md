@@ -150,8 +150,8 @@ grpcurl -plaintext -d "{\"trip_id\":\"$TRIP_ID\"}" localhost:9091 tripgo.trip.v1
 Между коммитом PostgreSQL и подтверждением от Kafka процесс может завершиться,
 а брокер может быть недоступен. В этом случае событие может потеряться.
 Попытка отправки ограничена двумя секундами. Сбой отражается в логе уровня
-`Error` и метрике `tripgo.events.published{result="error"}`. Поездка остаётся
-завершённой, клиент получает HTTP 200 или gRPC OK. Для гарантированной
+`Error` и метрике `tripgo.events.published{event_type="trip.completed",result="error"}`.
+Поездка остаётся завершённой, клиент получает HTTP 200 или gRPC OK. Для гарантированной
 повторной публикации потребуется transactional outbox.
 
 ### Проверка через Redpanda Console
@@ -311,11 +311,18 @@ HTTP middleware выполняются в порядке `Recover → Tracing �
 публикует обязательные HTTP/DB-метрики и бизнес-счётчики
 `tripgo.trips.created` и `tripgo.trips.completed`.
 
-Метрика `tripgo.grpc.requests` группирует RPC по методу и коду результата.
-`tripgo.events.published` учитывает `success` и `error`, `tripgo.commands.consumed`
-учитывает `success`, `duplicate`, `dlq` и `error`. `tripgo.consumer.lag` показывает
-суммарное отставание группы по партициям топика команд. Когда брокер недоступен,
-измерение пропускается.
+Счётчик `tripgo.grpc.requests` группирует RPC по методу и коду результата.
+Гистограмма `rpc.server.duration` измеряет длительность входящих вызовов,
+включая стримы, а `rpc.client.duration` — вызовов Push Service. Обе записывают
+время в миллисекундах, имя метода в `rpc.method` (например, `SendPush`)
+и числовой код gRPC в `rpc.grpc.status_code`.
+
+`tripgo.events.published` учитывает попытки публикации с `event_type="trip.completed"`
+и результатом `success` или `error`. Гистограмма `messaging.publish.duration` измеряет
+их длительность в секундах. Атрибут `messaging.destination.name` содержит имя топика.
+`tripgo.commands.consumed` учитывает `ok`, `duplicate`, `dlq` и `error`.
+`tripgo.consumer.lag` показывает суммарное отставание группы по партициям топика
+команд. Когда брокер недоступен, измерение пропускается.
 
 gRPC передаёт W3C TraceContext в metadata, Kafka в заголовках сообщений.
 Интеграционный тест публикует команду со спаном `publish`. В Jaeger по одному
