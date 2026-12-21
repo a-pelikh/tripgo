@@ -49,6 +49,8 @@ func routePattern(r *http.Request) string {
 		return "/api/v1/trips"
 	case strings.HasPrefix(path, "/api/v1/trips/") && strings.HasSuffix(path, "/finish"):
 		return "/api/v1/trips/{tripId}/finish"
+	case strings.HasPrefix(path, "/api/v1/trips/") && strings.HasSuffix(path, "/positions"):
+		return "/api/v1/trips/{tripId}/positions"
 	case strings.HasPrefix(path, "/api/v1/trips/"):
 		return "/api/v1/trips/{tripId}"
 	case path == "/health":

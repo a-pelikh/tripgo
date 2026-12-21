@@ -28,6 +28,7 @@ func (r *Repository) Fetch(ctx context.Context, tripID domainTrip.ID) (domainTri
 		"status",
 		"started_at",
 		"finished_at",
+		"last_position_at",
 	).
 		From("trips").
 		Where(sq.Eq{"id": uuid.UUID(tripID)}).
